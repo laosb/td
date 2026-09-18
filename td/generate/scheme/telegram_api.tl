@@ -3444,3 +3444,13 @@ feed.setForYouSettings#de270467 flags:# translate_to_lang:flags.0?string do_not_
 feed.translatePosts#e6d7795e posts:Vector<InputFeedPost> to_lang:string = messages.TranslatedText;
 feed.getHiddenChannels#ed7bf82b flags:# query:flags.0?string offset:string limit:int = feed.HiddenChannels;
 feed.setChannelHidden#1e9646f1 channel:InputChannel hidden:Bool = Bool;
+
+// BLAH: device authentication transport; Diem crypto stays in the application.
+---types---
+blah.deviceChallenge#3aff2c63 payload:bytes = blah.DeviceChallenge;
+blah.federationInfo#2c837d85 domain:string public_key:bytes = blah.FederationInfo;
+---functions---
+blah.getFederationInfo#35f63b15 = blah.FederationInfo;
+blah.getDeviceChallenge#5391a252 profile:bytes device_id:bytes operation:string = blah.DeviceChallenge;
+blah.signUpWithDevice#713e79f9 nonce:bytes proof:bytes first_name:string last_name:string = auth.Authorization;
+blah.signInWithDevice#075b1209 nonce:bytes proof:bytes = auth.Authorization;
