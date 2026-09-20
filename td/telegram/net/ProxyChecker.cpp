@@ -7,6 +7,7 @@
 #include "td/telegram/net/ProxyChecker.h"
 
 #include "td/telegram/Global.h"
+#include "td/telegram/net/BlahDcConfig.h"
 #include "td/telegram/net/PublicRsaKeySharedMain.h"
 #include "td/telegram/net/WebProxyManager.h"
 
@@ -30,6 +31,10 @@ ProxyChecker::ProxyChecker(ActorShared<> parent) : parent_(std::move(parent)) {
 
 void ProxyChecker::test_proxy(Proxy &&proxy, int32 dc_id, double timeout, Promise<Unit> &&promise) {
   auto start_time = Time::now();
+  const auto &configuration = G()->network_configuration();
+  if (configuration && (!DcId::is_valid(dc_id) || !configuration->contains(DcId::internal(dc_id)))) {
+    return promise.set_error(400, "NETWORK_DC_UNCONFIGURED");
+  }
 
   if (proxy.use_web_proxy()) {
     send_closure(
@@ -64,6 +69,7 @@ void ProxyChecker::test_proxy(Proxy &&proxy, int32 dc_id, double timeout, Promis
 void ProxyChecker::test_proxy_address(Proxy &&proxy, IPAddress ip_address, int32 dc_id, double timeout,
                                       Promise<Unit> &&promise) {
   auto start_time = Time::now();
+  const auto &configuration = G()->network_configuration();
   if (timeout <= 0) {
     return promise.set_error(400, "Timeout expired");
   }
@@ -92,6 +98,8 @@ void ProxyChecker::test_proxy_address(Proxy &&proxy, IPAddress ip_address, int32
   auto request = make_unique<TestProxyRequest>();
   request->proxy_ = std::move(proxy);
   request->dc_id_ = static_cast<int16>(dc_id);
+  request->public_rsa_key_ = configuration ? configuration->public_keys.at(dc_id)
+                                         : PublicRsaKeySharedMain::create(false);
   request->promise_ = std::move(promise);
 
   auto connection_promise =
@@ -125,6 +133,9 @@ void ProxyChecker::on_test_proxy_connection_data(uint64 request_id, Result<Conne
 
   class HandshakeContext final : public mtproto::AuthKeyHandshakeContext {
    public:
+    explicit HandshakeContext(std::shared_ptr<mtproto::PublicRsaKeyInterface> public_rsa_key)
+        : public_rsa_key_(std::move(public_rsa_key)) {
+    }
     mtproto::DhCallback *get_dh_callback() final {
       return nullptr;
     }
@@ -133,14 +144,15 @@ void ProxyChecker::on_test_proxy_connection_data(uint64 request_id, Result<Conne
     }
 
    private:
-    std::shared_ptr<mtproto::PublicRsaKeyInterface> public_rsa_key_ = PublicRsaKeySharedMain::create(false);
+    std::shared_ptr<mtproto::PublicRsaKeyInterface> public_rsa_key_;
   };
   auto handshake = make_unique<mtproto::AuthKeyHandshake>(request->dc_id_, 3600);
   auto data = r_data.move_as_ok();
   auto raw_connection = mtproto::RawConnection::create(data.ip_address, std::move(data.buffered_socket_fd),
                                                        request->get_transport(), nullptr);
   request->child_ = create_actor<mtproto::HandshakeActor>(
-      "HandshakeActor", std::move(handshake), std::move(raw_connection), make_unique<HandshakeContext>(), 10.0,
+      "HandshakeActor", std::move(handshake), std::move(raw_connection),
+      td::make_unique<HandshakeContext>(request->public_rsa_key_), 10.0,
       PromiseCreator::lambda(
           [actor_id = actor_id(this), request_id](Result<unique_ptr<mtproto::RawConnection>> raw_connection) {
             send_closure(actor_id, &ProxyChecker::on_test_proxy_handshake_connection, request_id,
