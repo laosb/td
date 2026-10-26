@@ -111,6 +111,11 @@ class Requests {
   void on_request(uint64 id, const td_api::getAuthorizationState &request);
 
   void on_request(uint64 id, td_api::setAuthenticationPhoneNumber &request);
+  void on_request(uint64 id, td_api::setDiemDeviceLinkRequest &request);
+  void on_request(uint64 id, td_api::prepareDiemQrCodeAuthentication &request);
+  void on_request(uint64 id, td_api::getDiemDeviceLinkRequest &request);
+  void on_request(uint64 id, td_api::prepareDiemDeviceLinkConfirmation &request);
+  void on_request(uint64 id, td_api::confirmDiemDeviceLink &request);
   void on_request(uint64 id, const td_api::getDiemLayerConfig &request);
   void on_request(uint64 id, td_api::prepareDiemAuthentication &request);
   void on_request(uint64 id, td_api::submitDiemAuthentication &request);

@@ -43,6 +43,8 @@ class AccountManager final : public Actor {
 
   void confirm_qr_code_authentication(const string &link, Promise<td_api::object_ptr<td_api::session>> &&promise);
 
+  void confirm_diem_device_link(string query, string proof, Promise<td_api::object_ptr<td_api::session>> promise);
+
   void get_active_sessions(Promise<td_api::object_ptr<td_api::sessions>> &&promise);
 
   void terminate_session(int64 session_id, Promise<Unit> &&promise);

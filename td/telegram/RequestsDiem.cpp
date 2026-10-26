@@ -2,6 +2,9 @@
 // the application. Keeping opaque transport here avoids touching upstream RPCs.
 #include "td/telegram/Requests.h"
 #include "td/telegram/ChatManager.h"
+#include "td/telegram/AccountManager.h"
+#include "td/telegram/AuthManager.h"
+#include "td/telegram/DiemDeviceLink.h"
 #include "td/telegram/DialogId.h"
 #include "td/telegram/DiemRawQuery.h"
 #include "td/telegram/Global.h"
@@ -9,9 +12,39 @@
 #include "td/telegram/StickersManager.h"
 #include "td/telegram/Td.h"
 #include "td/telegram/UserManager.h"
+#include "td/telegram/misc.h"
 
 namespace td {
 namespace {
+
+class GetDiemDeviceLinkQuery final : public Td::ResultHandler {
+  Promise<td_api::object_ptr<td_api::diemDeviceLinkRequest>> promise_;
+  string parameter_;
+
+ public:
+  explicit GetDiemDeviceLinkQuery(Promise<td_api::object_ptr<td_api::diemDeviceLinkRequest>> &&promise)
+      : promise_(std::move(promise)) {}
+
+  void send(DiemDeviceLink link) {
+    parameter_ = std::move(link.parameter);
+    send_query(G()->net_query_creator().create(telegram_api::blah_getDeviceLink(BufferSlice(link.token))));
+  }
+
+  void on_result(BufferSlice packet) final {
+    auto result = fetch_result<telegram_api::blah_getDeviceLink>(packet);
+    if (result.is_error()) {
+      return on_error(result.move_as_error());
+    }
+    auto link = result.move_as_ok();
+    if (link->request_.empty() || link->request_.size() > 4096) {
+      return on_error(Status::Error(500, "Invalid Diem device-link request"));
+    }
+    promise_.set_value(td_api::make_object<td_api::diemDeviceLinkRequest>(
+        link->request_.as_slice().str(), std::move(parameter_)));
+  }
+
+  void on_error(Status status) final { promise_.set_error(std::move(status)); }
+};
 
 template <class Query>
 class GetDiemProfileQuery final : public Td::ResultHandler {
@@ -109,6 +142,70 @@ void Requests::on_request(uint64 id, const td_api::getStickerSetDiemProfile &req
 void Requests::on_request(uint64 id, td_api::invokeDiemIdentityQuery &request) {
   td_->create_handler<InvokeDiemIdentityQuery>(
       create_request_promise<td_api::object_ptr<td_api::diemQueryResult>>(id))->send(request);
+}
+
+void Requests::on_request(uint64 id, td_api::setDiemDeviceLinkRequest &request) {
+  if (!clean_input_string(request.link_parameter_)) {
+    return send_error_raw(id, 400, "Strings must be encoded in UTF-8");
+  }
+  send_closure(td_->auth_manager_actor_, &AuthManager::set_diem_device_link_request, id,
+               std::move(request.request_), std::move(request.link_parameter_));
+}
+
+void Requests::on_request(uint64 id, td_api::prepareDiemQrCodeAuthentication &request) {
+  if (!clean_input_string(request.domain_)) {
+    return send_error_raw(id, 400, "Strings must be encoded in UTF-8");
+  }
+  send_closure(td_->auth_manager_actor_, &AuthManager::prepare_diem_qr_code_authentication, id,
+               std::move(request.domain_));
+}
+
+void Requests::on_request(uint64 id, td_api::getDiemDeviceLinkRequest &request) {
+  if (td_->auth_manager_->is_bot()) {
+    return send_error_raw(id, 400, "The method is not available to bots");
+  }
+  if (!clean_input_string(request.link_)) {
+    return send_error_raw(id, 400, "Strings must be encoded in UTF-8");
+  }
+  auto promise = create_request_promise<td_api::object_ptr<td_api::diemDeviceLinkRequest>>(id);
+  auto link = parse_diem_device_link(request.link_, true);
+  if (link.is_error()) {
+    return promise.set_error(link.move_as_error());
+  }
+  td_->create_handler<GetDiemDeviceLinkQuery>(std::move(promise))->send(link.move_as_ok());
+}
+
+void Requests::on_request(uint64 id, td_api::prepareDiemDeviceLinkConfirmation &request) {
+  if (td_->auth_manager_->is_bot()) {
+    return send_error_raw(id, 400, "The method is not available to bots");
+  }
+  if (!clean_input_string(request.domain_)) {
+    return send_error_raw(id, 400, "Strings must be encoded in UTF-8");
+  }
+  if (!clean_input_string(request.link_)) {
+    return send_error_raw(id, 400, "Strings must be encoded in UTF-8");
+  }
+  auto link = parse_diem_device_link(request.link_, true);
+  if (link.is_error()) {
+    return td_->send_error(id, link.move_as_error());
+  }
+  if (request.response_.empty() || request.response_.size() > 65536) {
+    return td_->send_error(id, Status::Error(400, "Invalid Diem device-link response"));
+  }
+  auto accept = boxed_diem_query(telegram_api::auth_acceptLoginToken(BufferSlice(link.ok().token)));
+  auto query = boxed_diem_query(DiemRawQuery(DiemRawQuery::INVOKE_WITH_DEVICE_LINK,
+                                           std::move(accept), std::move(request.response_)));
+  send_closure(td_->auth_manager_actor_, &AuthManager::prepare_diem_invocation, id,
+               std::move(request.domain_), std::move(query));
+}
+
+void Requests::on_request(uint64 id, td_api::confirmDiemDeviceLink &request) {
+  if (td_->auth_manager_->is_bot()) {
+    return send_error_raw(id, 400, "The method is not available to bots");
+  }
+  send_closure(td_->account_manager_actor_, &AccountManager::confirm_diem_device_link,
+               std::move(request.query_), std::move(request.proof_),
+               create_request_promise<td_api::object_ptr<td_api::session>>(id));
 }
 
 }  // namespace td
