@@ -3294,12 +3294,15 @@ wallet.setCardStickers#68509ac flags:# stickers:Vector<InputWalletCardSticker> b
 
 // BLAH: device authentication transport; Diem crypto stays in the application.
 ---types---
+blah.deviceLink#0e8e43c5 flags:# request:bytes response:flags.0?bytes = blah.DeviceLink;
 blah.config#642ad48e layer:int dc_identity:bytes discovery_domain:string = blah.Config;
 blah.identityChallenge#2b2e0aab data:bytes expires_at:int = blah.IdentityChallenge;
 blah.resourceProfile#c0d31b67 id:long profile:bytes = blah.ResourceProfile;
 ---functions---
 blah.invokeWithLayer#fb8f651a {X:Type} layer:int query:!X = X;
 blah.invokeWithIdentityProof#61b4c668 {X:Type} proof:bytes query:!X = X;
+blah.invokeWithDeviceLink#f7e9bfa5 {X:Type} link:bytes query:!X = X;
+blah.getDeviceLink#0df49ce9 token:bytes = blah.DeviceLink;
 blah.getConfig#76372b1a = blah.Config;
 blah.requestIdentityChallenge#dceefd53 domain:string = blah.IdentityChallenge;
 blah.getUserProfile#517800c0 id:Vector<InputUser> = Vector<blah.ResourceProfile>;

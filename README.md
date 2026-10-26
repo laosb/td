@@ -9,6 +9,32 @@ keys. Signup and resource actions use the same proof wrapper. The transport
 adapter lives in `td/telegram/AuthManagerDiem.cpp` and
 `td/telegram/RequestsDiem.cpp`.
 
+Blah QR device linking uses application-held keys on both devices, on the same DC.
+The new device sets `setDiemDeviceLinkRequest` before
+`requestQrCodeAuthentication`. TDLib registers the request with each token export,
+adds the application's `blah` parameter to the QR link, and checks for approval
+on updates, every three seconds, and before refreshing the token. The QR secret
+in that parameter is never sent to the DC. On
+`authorizationStateWaitDiemDeviceLink`, the application opens and verifies the
+sealed response and durably installs custody, then calls
+`prepareDiemQrCodeAuthentication` and `submitDiemAuthentication`. The challenge
+covers the exact final `auth.exportLoginToken` query; its proof advances through
+TDLib's normal ready or password states. A failed proof/challenge is returned to
+the application, which can prepare a fresh challenge while approval remains in
+memory. Clear the request to cancel and restart. Logout, close and authentication
+reset clear the link; pending device links are not restored from the database.
+
+The approving device calls `getDiemDeviceLinkRequest`, checks the QR digest and
+algorithm compatibility, obtains user approval, certifies the new device and
+publishes the revised identity profile. It seals the response in the application,
+then calls `prepareDiemDeviceLinkConfirmation` and signs the returned exact query
+for `confirmDiemDeviceLink`, which returns the pending session. Profile-staleness
+errors require a fresh challenge and application-controlled retry. TDLib handles
+opaque records and transport only; profile verification, publication, private
+keys and custody remain with the application. Ordinary
+`confirmQrCodeAuthentication` continues to accept plain Telegram links and ignores
+extra query parameters.
+
 Blah public names are domains, such as `alice.one.example`: username normalization
 keeps their dots, and mention and bot-command detection spans the whole name, stopping
 before a sentence's closing dot. Dotless handles remain for a DC's system accounts.

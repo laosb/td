@@ -160,6 +160,8 @@ bool Td::is_authentication_request(int32 id) {
   switch (id) {
     case td_api::setTdlibParameters::ID:
     case td_api::getAuthorizationState::ID:
+    case td_api::setDiemDeviceLinkRequest::ID:
+    case td_api::prepareDiemQrCodeAuthentication::ID:
     case td_api::getDiemLayerConfig::ID:
     case td_api::prepareDiemAuthentication::ID:
     case td_api::submitDiemAuthentication::ID:

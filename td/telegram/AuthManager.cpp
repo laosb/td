@@ -5,6 +5,7 @@
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 //
 #include "td/telegram/AuthManager.h"
+#include "td/telegram/DiemDeviceLink.h"
 
 #include "td/telegram/Application.h"
 #include "td/telegram/AttachMenuManager.h"
@@ -416,8 +417,10 @@ tl_object_ptr<td_api::AuthorizationState> AuthManager::get_authorization_state_o
     case State::WaitCode:
       return send_code_helper_.get_authorization_state_wait_code();
     case State::WaitQrCodeConfirmation:
-      return make_tl_object<td_api::authorizationStateWaitOtherDeviceConfirmation>("tg://login?token=" +
-                                                                                   base64url_encode(login_token_));
+      return make_tl_object<td_api::authorizationStateWaitOtherDeviceConfirmation>(
+          get_diem_device_link(login_token_, diem_link_parameter_));
+    case State::WaitDiemDeviceLink:
+      return make_tl_object<td_api::authorizationStateWaitDiemDeviceLink>(diem_device_link_response_);
     case State::WaitPassword:
       return make_tl_object<td_api::authorizationStateWaitPassword>(
           wait_password_state_.hint_, wait_password_state_.has_recovery_, wait_password_state_.has_secure_values_,
@@ -502,7 +505,11 @@ void AuthManager::request_qr_code_authentication(uint64 query_id, vector<UserId>
     }
   }
 
+  auto request = std::move(diem_device_link_request_);
+  auto parameter = std::move(diem_link_parameter_);
   clear_auth_state();
+  diem_device_link_request_ = std::move(request);
+  diem_link_parameter_ = std::move(parameter);
   other_user_ids_ = std::move(other_user_ids);
   was_qr_code_request_ = true;
 
@@ -511,8 +518,23 @@ void AuthManager::request_qr_code_authentication(uint64 query_id, vector<UserId>
   send_export_login_token_query();
 }
 
-void AuthManager::send_export_login_token_query() {
+void AuthManager::send_export_login_token_query(bool checked_device_link) {
   poll_export_login_code_timeout_.cancel_timeout();
+  if (!diem_device_link_response_.empty()) {
+    return;
+  }
+  if (!diem_device_link_request_.empty()) {
+    if (!checked_device_link && !login_token_.empty()) {
+      start_net_query(NetQueryType::DiemGetDeviceLink, G()->net_query_creator().create_unauth(
+          telegram_api::blah_getDeviceLink(BufferSlice(login_token_))));
+      return;
+    }
+    auto query = boxed_diem_query(telegram_api::auth_exportLoginToken(
+        api_id_, api_hash_, UserId::get_input_user_ids(other_user_ids_)));
+    start_net_query(NetQueryType::RequestQrCode, G()->net_query_creator().create_unauth(
+        DiemRawQuery(DiemRawQuery::INVOKE_WITH_DEVICE_LINK, std::move(query), diem_device_link_request_)));
+    return;
+  }
   start_net_query(NetQueryType::RequestQrCode,
                   G()->net_query_creator().create_unauth(telegram_api::auth_exportLoginToken(
                       api_id_, api_hash_, UserId::get_input_user_ids(other_user_ids_))));
@@ -523,7 +545,8 @@ void AuthManager::set_login_token_expires_at(double login_token_expires_at) {
   poll_export_login_code_timeout_.cancel_timeout();
   poll_export_login_code_timeout_.set_callback(std::move(on_update_login_token_static));
   poll_export_login_code_timeout_.set_callback_data(static_cast<void *>(td_));
-  poll_export_login_code_timeout_.set_timeout_at(login_token_expires_at_);
+  poll_export_login_code_timeout_.set_timeout_at(diem_device_link_request_.empty()
+      ? login_token_expires_at_ : min(login_token_expires_at_, Time::now() + 3.0));
 }
 
 void AuthManager::on_update_login_token_static(void *td) {
@@ -537,7 +560,7 @@ void AuthManager::on_update_login_token() {
   if (G()->close_flag()) {
     return;
   }
-  if (state_ != State::WaitQrCodeConfirmation) {
+  if (state_ != State::WaitQrCodeConfirmation || net_query_id_ != 0) {
     return;
   }
 
@@ -1006,6 +1029,9 @@ void AuthManager::on_closing(bool destroy_flag) {
 }
 
 void AuthManager::clear_auth_state() {
+  clear_diem_device_link();
+  login_token_.clear();
+  poll_export_login_code_timeout_.cancel_timeout();
   other_user_ids_ = {};
   send_code_helper_ = {};
   terms_of_service_ = TermsOfService();
@@ -1248,6 +1274,7 @@ void AuthManager::on_get_login_token(tl_object_ptr<telegram_api::auth_LoginToken
   switch (login_token->get_id()) {
     case telegram_api::auth_loginToken::ID: {
       auto token = move_tl_object_as<telegram_api::auth_loginToken>(login_token);
+      diem_device_link_response_.clear();
       login_token_ = token->token_.as_slice().str();
       set_login_token_expires_at(Time::now() + td::max(token->expires_ - G()->server_time(), 1.0));
       update_state(State::WaitQrCodeConfirmation);
@@ -1255,6 +1282,9 @@ void AuthManager::on_get_login_token(tl_object_ptr<telegram_api::auth_LoginToken
       break;
     }
     case telegram_api::auth_loginTokenMigrateTo::ID: {
+      if (!diem_device_link_request_.empty()) {
+        return on_current_query_error(Status::Error(400, "Blah device linking requires the same DC"));
+      }
       auto token = move_tl_object_as<telegram_api::auth_loginTokenMigrateTo>(login_token);
       if (!DcId::is_valid(token->dc_id_)) {
         LOG(ERROR) << "Receive wrong DC " << token->dc_id_;
@@ -1332,6 +1362,10 @@ void AuthManager::on_get_password_result(NetQueryPtr &&net_query) {
     r_new_password_state =
         get_new_password_state(std::move(password->new_algo_), std::move(password->new_secure_algo_));
   } else if (was_qr_code_request_) {
+    if (!diem_device_link_response_.empty()) {
+      update_state(State::WaitDiemDeviceLink);
+      return on_current_query_error(Status::Error(400, "Password is no longer required; prepare a fresh Diem challenge"));
+    }
     imported_dc_id_ = -1;
     login_code_retry_delay_ = clamp(2 * login_code_retry_delay_, 1, 60);
     set_login_token_expires_at(Time::now() + login_code_retry_delay_);
@@ -1601,6 +1635,11 @@ void AuthManager::on_result(NetQueryPtr net_query) {
         on_account_banned();
       }
       if (type != NetQueryType::LogOut && type != NetQueryType::DeleteAccount) {
+        if (type == NetQueryType::DiemIdentityChallenge) {
+          diem_pending_query_.clear();
+          diem_pending_signup_ = false;
+          diem_pending_qr_ = false;
+        }
         if (query_id_ != 0) {
           if (state_ == State::WaitPhoneNumber) {
             clear_auth_state();
@@ -1610,7 +1649,7 @@ void AuthManager::on_result(NetQueryPtr net_query) {
         }
         if (type != NetQueryType::RequestQrCode && type != NetQueryType::ImportQrCode &&
             type != NetQueryType::GetPassword && type != NetQueryType::FinishPasskeyLogin &&
-            type != NetQueryType::ImportWebTokenAuthorization) {
+            type != NetQueryType::ImportWebTokenAuthorization && type != NetQueryType::DiemGetDeviceLink) {
           LOG(INFO) << "Ignore error for net query of type " << static_cast<int32>(type);
           type = NetQueryType::None;
         }
@@ -1620,6 +1659,9 @@ void AuthManager::on_result(NetQueryPtr net_query) {
     type = NetQueryType::Authentication;
   }
   switch (type) {
+    case NetQueryType::DiemGetDeviceLink:
+      on_diem_device_link(std::move(net_query));
+      break;
     case NetQueryType::DiemLayerConfig:
       on_diem_layer_config(std::move(net_query));
       break;
@@ -1695,6 +1737,11 @@ void AuthManager::on_result(NetQueryPtr net_query) {
 void AuthManager::update_state(State new_state, bool should_save_state) {
   bool skip_update = (state_ == State::LoggingOut || state_ == State::DestroyingKeys) &&
                      (new_state == State::LoggingOut || new_state == State::DestroyingKeys);
+  if (new_state == State::Ok || new_state == State::Closing || new_state == State::LoggingOut ||
+      new_state == State::DestroyingKeys) {
+    clear_diem_device_link();
+    poll_export_login_code_timeout_.cancel_timeout();
+  }
   state_ = new_state;
   if (should_save_state) {
     save_state();
@@ -1774,6 +1821,10 @@ bool AuthManager::load_state() {
 }
 
 void AuthManager::save_state() {
+  if (!diem_device_link_request_.empty()) {
+    G()->td_db()->get_binlog_pmc()->erase("auth_state");
+    return;
+  }
   if (state_ != State::WaitPremiumPurchase && state_ != State::WaitEmailAddress && state_ != State::WaitEmailCode &&
       state_ != State::WaitCode && state_ != State::WaitQrCodeConfirmation && state_ != State::WaitPassword &&
       state_ != State::WaitRegistration) {

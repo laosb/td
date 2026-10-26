@@ -9,6 +9,7 @@
 #include "td/telegram/AgeVerificationParameters.hpp"
 #include "td/telegram/AuthManager.h"
 #include "td/telegram/Dependencies.h"
+#include "td/telegram/DiemDeviceLink.h"
 #include "td/telegram/DeviceTokenManager.h"
 #include "td/telegram/Global.h"
 #include "td/telegram/LinkManager.h"
@@ -243,6 +244,11 @@ class AcceptLoginTokenQuery final : public Td::ResultHandler {
  public:
   explicit AcceptLoginTokenQuery(Promise<td_api::object_ptr<td_api::session>> &&promise)
       : promise_(std::move(promise)) {
+  }
+
+  void send_diem(string query, string proof) {
+    send_query(G()->net_query_creator().create(DiemRawQuery(
+        DiemRawQuery::INVOKE_WITH_IDENTITY_PROOF, std::move(query), std::move(proof))));
   }
 
   void send(const string &login_token) {
@@ -1069,15 +1075,19 @@ void AccountManager::get_account_ttl(Promise<int32> &&promise) {
 
 void AccountManager::confirm_qr_code_authentication(const string &link,
                                                     Promise<td_api::object_ptr<td_api::session>> &&promise) {
-  Slice prefix("tg://login?token=");
-  if (!begins_with(to_lower(link), prefix)) {
-    return promise.set_error(400, "AUTH_TOKEN_INVALID");
+  auto parsed = parse_diem_device_link(link, false);
+  if (parsed.is_error()) {
+    return promise.set_error(parsed.move_as_error());
   }
-  auto r_token = base64url_decode(Slice(link).substr(prefix.size()));
-  if (r_token.is_error()) {
-    return promise.set_error(400, "AUTH_TOKEN_INVALID");
+  td_->create_handler<AcceptLoginTokenQuery>(std::move(promise))->send(parsed.ok().token);
+}
+
+void AccountManager::confirm_diem_device_link(string query, string proof,
+                                             Promise<td_api::object_ptr<td_api::session>> promise) {
+  if (!is_diem_device_link_confirmation(query) || proof.empty() || proof.size() > 262144) {
+    return promise.set_error(400, "Invalid Diem device-link confirmation");
   }
-  td_->create_handler<AcceptLoginTokenQuery>(std::move(promise))->send(r_token.ok());
+  td_->create_handler<AcceptLoginTokenQuery>(std::move(promise))->send_diem(std::move(query), std::move(proof));
 }
 
 void AccountManager::get_active_sessions(Promise<td_api::object_ptr<td_api::sessions>> &&promise) {
