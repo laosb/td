@@ -42,6 +42,8 @@ class AuthManager final : public NetActor {
   void get_diem_layer_config(uint64 query_id);
   void prepare_diem_authentication(uint64 query_id, string domain, string contact, bool sign_up,
                                    string first_name, string last_name);
+  void set_diem_device_link_request(uint64 query_id, string request, string parameter);
+  void prepare_diem_qr_code_authentication(uint64 query_id, string domain);
   void submit_diem_authentication(uint64 query_id, string proof);
   void prepare_diem_invocation(uint64 query_id, string domain, string query);
 
@@ -119,13 +121,15 @@ class AuthManager final : public NetActor {
     Ok,
     LoggingOut,
     DestroyingKeys,
-    Closing
+    Closing,
+    WaitDiemDeviceLink  // appended to preserve persisted State values
   } state_ = State::None;
 
   enum class NetQueryType : int32 {
     None,
     DiemLayerConfig,
     DiemIdentityChallenge,
+    DiemGetDeviceLink,
     SignIn,
     SignUp,
     SendCode,
@@ -219,6 +223,10 @@ class AuthManager final : public NetActor {
   SendCodeHelper send_code_helper_;
   string diem_pending_query_;
   bool diem_pending_signup_ = false;
+  bool diem_pending_qr_ = false;
+  string diem_device_link_request_;
+  string diem_link_parameter_;
+  string diem_device_link_response_;
   string code_;
 
   // State::WaitQrCodeConfirmation
@@ -274,7 +282,9 @@ class AuthManager final : public NetActor {
   void start_net_query(NetQueryType net_query_type, NetQueryPtr net_query);
 
   static void on_update_login_token_static(void *td);
-  void send_export_login_token_query();
+  void send_export_login_token_query(bool checked_device_link = false);
+  void clear_diem_device_link();
+  void on_diem_device_link(NetQueryPtr net_query);
   void set_login_token_expires_at(double login_token_expires_at);
 
   void do_delete_account(uint64 query_id, string reason,
