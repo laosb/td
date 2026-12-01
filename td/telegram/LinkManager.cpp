@@ -2303,7 +2303,9 @@ LinkManager::LinkInfo LinkManager::get_link_info(Slice link) {
       if (tolower_begins_with(cur_t_me_url, "http://") || tolower_begins_with(cur_t_me_url, "https://")) {
         Slice t_me_url = cur_t_me_url;
         t_me_url = t_me_url.substr(t_me_url[4] == 's' ? 8 : 7);
-        if (!td::contains(t_me_urls, t_me_url)) {
+        // the option is a URL prefix, which usually ends with '/'; only the host must be compared
+        t_me_url = t_me_url.substr(0, t_me_url.find('/'));
+        if (!t_me_url.empty() && !td::contains(t_me_urls, t_me_url)) {
           t_me_urls.push_back(t_me_url);
         }
       }
