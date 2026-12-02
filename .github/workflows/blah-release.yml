@@ -44,7 +44,7 @@ jobs:
             target: linux-aarch64
             lib: libtdjson.so
             jobs: 4
-          - os: macos-14
+          - os: macos-26
             target: macos-aarch64
             lib: libtdjson.dylib
             # 7 GB of RAM: the generated TL translation units are large enough
