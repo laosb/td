@@ -232,6 +232,7 @@ Status Binlog::init(string path, const Callback &callback, DbKey db_key, DbKey o
 
   info_ = BinlogInfo();
   info_.was_created = stat(path).is_error();
+  need_reset_encryption_ = false;
 
   TRY_RESULT(fd, open_binlog(path, FileFd::Flags::Read | FileFd::Flags::Write | FileFd::Flags::Create));
   fd_ = BufferedFdBase<FileFd>(std::move(fd));
@@ -258,10 +259,10 @@ Status Binlog::init(string path, const Callback &callback, DbKey db_key, DbKey o
       return status;
     }
   } else if (encryption_type_ == EncryptionType::AesCtr) {
-    // the new encryption event must be written unencrypted
-    encryption_type_ = EncryptionType::None;
-    update_write_encryption();
-    reset_encryption();
+    // Rotate the keystream before the first write rather than on open, so a
+    // read-only check that rejects the database (e.g. namespace mismatch)
+    // leaves the binlog untouched on disk.
+    need_reset_encryption_ = true;
   }
 
   info_.is_opened = true;
@@ -315,6 +316,13 @@ void Binlog::do_add_event(BinlogEvent &&event) {
     event.flags_ &= ~BinlogEvent::Flags::Partial;
     pending_events_.emplace_back(std::move(event));
   } else {
+    if (need_reset_encryption_) {
+      need_reset_encryption_ = false;
+      // the new encryption event must be written unencrypted
+      encryption_type_ = EncryptionType::None;
+      update_write_encryption();
+      reset_encryption();
+    }
     for (auto &pending_event : pending_events_) {
       do_event(std::move(pending_event));
     }
@@ -339,6 +347,7 @@ Status Binlog::close(bool need_sync) {
   path_.clear();
   info_.is_opened = false;
   need_sync_ = false;
+  need_reset_encryption_ = false;
   return Status::OK();
 }
 
@@ -712,6 +721,7 @@ void Binlog::reset_encryption() {
 }
 
 Status Binlog::do_reindex() {
+  need_reset_encryption_ = false;
   flush_events_buffer(true);
   // start reindex
   CHECK(state_ == State::Run);
