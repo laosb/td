@@ -7,6 +7,7 @@
 #include "td/telegram/net/DcOptions.h"
 #include "td/telegram/net/PublicRsaKeySharedMain.h"
 
+#include "td/utils/algorithm.h"
 #include "td/utils/common.h"
 #include "td/utils/JsonBuilder.h"
 #include "td/utils/port/IPAddress.h"
@@ -28,7 +29,22 @@ struct DcConfig {
   bool contains(DcId dc_id) const {
     return dc_id.is_exact() && dc_id.is_internal() && public_keys.count(dc_id.get_raw_id()) != 0;
   }
+
+  bool has_media_endpoint(DcId dc_id) const {
+    for (const auto &option : dc_options.dc_options) {
+      if (option.is_media_only() && option.get_dc_id() == dc_id) {
+        return true;
+      }
+    }
+    return false;
+  }
 };
+
+// Whether uploads can use a pinned media-only endpoint of the DC, as downloads do anyway.
+// Always false without an explicit configuration.
+inline bool has_media_endpoint(const std::shared_ptr<const DcConfig> &config, DcId dc_id) {
+  return config != nullptr && config->has_media_endpoint(dc_id);
+}
 
 inline Result<std::shared_ptr<const DcConfig>> parse_dc_config(string json) {
   if (json.empty()) {
@@ -74,6 +90,7 @@ inline Result<std::shared_ptr<const DcConfig>> parse_dc_config(string json) {
     if (endpoints.type() != JsonValue::Type::Array || endpoints.get_array().empty()) {
       return Status::Error(400, "NETWORK_CONFIGURATION_INVALID: missing endpoints");
     }
+    vector<DcOption> media_options;
     size_t usable_count = 0;
     for (auto &endpoint_value : endpoints.get_array()) {
       if (++endpoint_count > 64 || endpoint_value.type() != JsonValue::Type::Object) {
@@ -81,6 +98,7 @@ inline Result<std::shared_ptr<const DcConfig>> parse_dc_config(string json) {
       }
       auto &endpoint = endpoint_value.get_object();
       TRY_RESULT(ws_tls_only, endpoint.get_optional_bool_field("wsTlsOnly"));
+      TRY_RESULT(media_only, endpoint.get_optional_bool_field("mediaOnly"));
       TRY_RESULT(ip, endpoint.get_required_string_field("ip"));
       TRY_RESULT(port, endpoint.get_required_int_field("port"));
       if (ip.empty() || port <= 0 || port > 65535) {
@@ -97,12 +115,18 @@ inline Result<std::shared_ptr<const DcConfig>> parse_dc_config(string json) {
         status = address.init_host_port(ip, port);
       }
       TRY_STATUS(std::move(status));
+      if (media_only) {
+        media_options.emplace_back(DcId::internal(id), address, true);
+        continue;  // Only uploads and downloads can use it, so the DC still needs an ordinary endpoint.
+      }
       config->dc_options.dc_options.emplace_back(DcId::internal(id), address);
       usable_count++;
     }
     if (usable_count == 0) {
       return Status::Error(400, "NETWORK_CONFIGURATION_INVALID: no supported endpoint");
     }
+    // Ordinary endpoints go first, because ProxyChecker takes the first option of the DC.
+    append(config->dc_options.dc_options, std::move(media_options));
     if (config->default_dc_id == 0) {
       config->default_dc_id = id;
     }

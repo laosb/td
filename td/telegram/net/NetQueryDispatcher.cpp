@@ -287,7 +287,7 @@ Status NetQueryDispatcher::wait_dc_init(DcId dc_id, bool force) {
         true, raw_dc_id == main_dc_id_, use_pfs, false, false, is_cdn);
     dc.upload_session_ = create_actor_on_scheduler<SessionMultiProxy>(
         PSLICE() << "SessionMultiProxy:" << raw_dc_id << ":upload", slow_net_scheduler_id, upload_session_count,
-        auth_data, false, false, use_pfs, false, true, is_cdn);
+        auth_data, false, false, use_pfs, blah::has_media_endpoint(configuration, dc_id), true, is_cdn);
     dc.download_session_ = create_actor_on_scheduler<SessionMultiProxy>(
         PSLICE() << "SessionMultiProxy:" << raw_dc_id << ":download", slow_net_scheduler_id, download_session_count,
         auth_data, false, false, use_pfs, true, true, is_cdn);

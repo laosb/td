@@ -43,6 +43,8 @@ Applications provide immutable per-client endpoints and RSA pins through
 `setTdlibParameters.network_configuration`, using JSON with a `dcs` array of
 `{id, rsaPublicKey, endpoints}` entries. Each endpoint has `ip`, `port`, and an
 optional `wsTlsOnly`; TDLib requires a supported TCP endpoint for every DC.
+An endpoint with `"mediaOnly": true` serves only uploads and downloads of its DC, which
+then use it instead of the ordinary endpoints. A DC with only media endpoints is invalid.
 `defaultDcId` selects the initial DC, otherwise the first entry is used. Configured
 clients accept only those endpoints and the matching DC's key, including after
 reopening; server updates and recovery services cannot extend that trust.

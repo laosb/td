@@ -2,6 +2,8 @@
 #include "td/telegram/DatabaseNamespace.h"
 #include "td/telegram/logevent/LogEvent.h"
 #include "td/telegram/net/BlahDcConfig.h"
+#include "td/telegram/net/DcId.h"
+#include "td/telegram/net/DcOptionsSet.h"
 #include "td/telegram/StateManager.h"
 #include "td/telegram/td_api.h"
 
@@ -35,6 +37,29 @@ td::string config(const td::string &key, int port = 10001, int dc = 1) {
   return "{\"dcs\":[{\"id\":" + td::to_string(dc) + ",\"rsaPublicKey\":" +
          td::json_encode<td::string>(td::JsonString(key)) +
          ",\"endpoints\":[{\"ip\":\"127.0.0.1\",\"port\":" + td::to_string(port) + "}]}]}";
+}
+
+td::string endpoint(const td::string &ip, int port, const td::string &extra = td::string()) {
+  return "{\"ip\":\"" + ip + "\",\"port\":" + td::to_string(port) + extra + "}";
+}
+
+td::string config_with_endpoints(const td::string &endpoints) {
+  return "{\"dcs\":[{\"id\":1,\"rsaPublicKey\":" + td::json_encode<td::string>(td::JsonString(KEY_0)) +
+         ",\"endpoints\":[" + endpoints + "]}]}";
+}
+
+const td::string MEDIA_ONLY = ",\"mediaOnly\":true";
+
+// Ports of the endpoints, which a session of DC1 can choose from
+td::vector<int> find_ports(const td::string &json, bool allow_media_only, bool prefer_ipv6 = false) {
+  td::DcOptionsSet options;
+  options.add_dc_options(td::blah::parse_dc_config(json).move_as_ok()->dc_options);
+  td::vector<int> ports;
+  for (auto &info : options.find_all_connections(td::DcId::internal(1), allow_media_only, false, prefer_ipv6, false)) {
+    ASSERT_TRUE(allow_media_only || !info.option->is_media_only());
+    ports.push_back(info.option->get_ip_address().get_port());
+  }
+  return ports;
 }
 
 td::td_api::object_ptr<td::td_api::Object> receive(td::Client &client, td::uint64 id) {
@@ -108,6 +133,79 @@ TEST(NetworkConfiguration, InvalidDocumentsFailClosed) {
   json = json.substr(0, json.size() - 2) + "," + json.substr(8);
   ASSERT_TRUE(td::blah::parse_dc_config(json).is_error());
   ASSERT_TRUE(td::blah::parse_dc_config("").move_as_ok() == nullptr);
+}
+
+TEST(NetworkConfiguration, MediaOnlyEndpoints) {
+  auto dc_id = td::DcId::internal(1);
+  auto media = endpoint("127.0.0.1", 10002, MEDIA_ONLY);
+  auto ordinary = endpoint("127.0.0.1", 10001);
+  auto parsed = td::blah::parse_dc_config(config_with_endpoints(media + "," + ordinary)).move_as_ok();
+  // Ordinary endpoints always precede media-only endpoints of the same DC.
+  const auto &options = parsed->dc_options.dc_options;
+  ASSERT_EQ(2u, options.size());
+  ASSERT_EQ(10001, options[0].get_ip_address().get_port());
+  ASSERT_TRUE(!options[0].is_media_only());
+  ASSERT_EQ(10002, options[1].get_ip_address().get_port());
+  ASSERT_TRUE(options[1].is_media_only());
+  ASSERT_TRUE(!options[1].is_ipv6());
+  ASSERT_TRUE(options[1].get_dc_id() == dc_id);
+  ASSERT_TRUE(td::blah::has_media_endpoint(parsed, dc_id));
+  ASSERT_TRUE(!td::blah::has_media_endpoint(parsed, td::DcId::internal(2)));
+  ASSERT_TRUE(!td::blah::has_media_endpoint(parsed, td::DcId::external(1)));
+  ASSERT_TRUE(!td::blah::has_media_endpoint(nullptr, dc_id));
+
+  auto ipv6 = td::blah::parse_dc_config(config_with_endpoints(ordinary + "," + endpoint("::1", 10002, MEDIA_ONLY)))
+                  .move_as_ok();
+  ASSERT_TRUE(ipv6->dc_options.dc_options[1].is_ipv6());
+  ASSERT_TRUE(ipv6->dc_options.dc_options[1].is_media_only());
+
+  for (auto extra : {td::string(), td::string(",\"mediaOnly\":false")}) {
+    auto plain = td::blah::parse_dc_config(config_with_endpoints(endpoint("127.0.0.1", 10001, extra))).move_as_ok();
+    ASSERT_TRUE(!plain->dc_options.dc_options[0].is_media_only());
+    ASSERT_TRUE(!td::blah::has_media_endpoint(plain, dc_id));
+  }
+
+  // A WebSocket-only media endpoint is as unusable as any other WebSocket-only endpoint.
+  auto ws_media = endpoint("127.0.0.1", 10002, MEDIA_ONLY + ",\"wsTlsOnly\":true");
+  auto without_media = td::blah::parse_dc_config(config_with_endpoints(ordinary + "," + ws_media)).move_as_ok();
+  ASSERT_EQ(1u, without_media->dc_options.dc_options.size());
+  ASSERT_TRUE(!td::blah::has_media_endpoint(without_media, dc_id));
+
+  auto ws_ordinary = endpoint("127.0.0.1", 10001, ",\"wsTlsOnly\":true");
+  for (auto endpoints :
+       {media, media + "," + media, media + "," + ws_ordinary, endpoint("127.0.0.1", 10001, ",\"mediaOnly\":1"),
+        ordinary + "," + endpoint("127.0.0.1", 10002, ",\"mediaOnly\":\"true\""),
+        ordinary + "," + endpoint("127.0.0.1", 10002, ",\"mediaOnly\":null"),
+        ordinary + "," + endpoint("127.0.0.1", 0, MEDIA_ONLY)}) {
+    ASSERT_TRUE(td::blah::parse_dc_config(config_with_endpoints(endpoints)).is_error());
+  }
+
+  // Every DC needs its own ordinary endpoint.
+  auto two_dcs = config(KEY_0);
+  auto other = config(KEY_1, 10002, 2);
+  other.insert(other.size() - 4, MEDIA_ONLY);
+  two_dcs = two_dcs.substr(0, two_dcs.size() - 2) + "," + other.substr(8);
+  ASSERT_TRUE(td::blah::parse_dc_config(two_dcs).is_error());
+}
+
+TEST(NetworkConfiguration, MediaOnlyEndpointSelection) {
+  auto ordinary = endpoint("127.0.0.1", 10001);
+  auto media = endpoint("127.0.0.1", 10002, MEDIA_ONLY);
+  auto second_media = endpoint("127.0.0.1", 10003, MEDIA_ONLY);
+
+  auto json = config_with_endpoints(media + "," + ordinary + "," + second_media);
+  ASSERT_EQ(td::vector<int>{10001}, find_ports(json, false));
+  ASSERT_EQ((td::vector<int>{10002, 10003}), find_ports(json, true));
+
+  json = config_with_endpoints(ordinary);
+  ASSERT_EQ(td::vector<int>{10001}, find_ports(json, false));
+  ASSERT_EQ(td::vector<int>{10001}, find_ports(json, true));
+
+  // The address family is chosen before the media flag, so a preferred ordinary IPv6 endpoint wins
+  // over an IPv4 media endpoint.
+  json = config_with_endpoints(ordinary + "," + endpoint("::1", 10004) + "," + media);
+  ASSERT_EQ(td::vector<int>{10002}, find_ports(json, true));
+  ASSERT_EQ(td::vector<int>{10004}, find_ports(json, true, true));
 }
 
 TEST(NetworkConfiguration, NamespaceGuardPrecedesDestructiveOpen) {

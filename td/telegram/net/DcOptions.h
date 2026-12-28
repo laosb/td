@@ -37,8 +37,10 @@ class DcOption {
  public:
   DcOption() = default;
 
-  DcOption(DcId dc_id, const IPAddress &ip_address)
-      : flags_(ip_address.is_ipv4() ? 0 : IPv6), dc_id_(dc_id), ip_address_(ip_address) {
+  DcOption(DcId dc_id, const IPAddress &ip_address, bool is_media_only = false)
+      : flags_((ip_address.is_ipv4() ? 0 : IPv6) | (is_media_only ? MediaOnly : 0))
+      , dc_id_(dc_id)
+      , ip_address_(ip_address) {
   }
 
   explicit DcOption(const telegram_api::dcOption &option) {
