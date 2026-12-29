@@ -5,6 +5,10 @@
 # So the library is built here, once per push, and the suite downloads the
 # resulting release asset (Scripts/fetch-tdlib.sh in the server repository).
 #
+# The Linux libraries are required. The macOS one, for running the suite on a Mac, is
+# left out when its build fails, as when GitHub has no runner for it: re-running the
+# failed job within a day publishes again with all three.
+#
 # Every push publishes two releases with identical assets:
 #   blah-<date>-<sha>  immutable, what a consumer pins to
 #   blah-latest        rolling, what an unpinned consumer follows
@@ -151,6 +155,8 @@ jobs:
   release:
     name: Publish
     needs: build
+    # Also after a failed build: a step below checks that the Linux libraries were built.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out
@@ -161,6 +167,12 @@ jobs:
         with:
           path: assets
           merge-multiple: true
+
+      - name: Require the Linux libraries
+        run: |
+          for target in linux-x86_64 linux-aarch64; do
+            test -f "assets/libtdjson-$target.tar.gz" || { echo "libtdjson-$target was not built" >&2; exit 1; }
+          done
 
       # The immutable release is what a consumer pins to; blah-latest is
       # recreated each time so an unpinned consumer follows master. Deleting it
